@@ -36,13 +36,15 @@ class MainActivity : ComponentActivity() {
 
     private val preview = Preview.Builder().build()
     // O mesmo VideoCapture é reutilizado ao trocar de câmera
-    private val videoCapture = VideoCapture.withOutput(
+    private val videoCapture = VideoCapture.Builder(
         Recorder.Builder().setQualitySelector(
             QualitySelector.from(
-                Quality.UHD, FallbackStrategy.lowerQualityOrHigherThan(Quality.UHD)
+                Quality.FHD, FallbackStrategy.lowerQualityOrHigherThan(Quality.FHD)
             )
         ).build()
-    )
+    ).setTargetFrameRate(android.util.Range(30, 30)).build()
+
+    private lateinit var zoomText: TextView
 
     private val handler = Handler(Looper.getMainLooper())
     private val autoSwitch = object : Runnable {
@@ -94,7 +96,39 @@ class MainActivity : ComponentActivity() {
             })
         }
         panel.addView(status)
-        panel.addView(zoom)
+        zoomText = TextView(this).apply {
+            setTextColor(-1)
+            textSize = 18f
+            gravity = Gravity.CENTER
+            text = "Zoom 1.0x"
+        }
+        panel.addView(zoomText)
+        val zoomRow = LinearLayout(this)
+        fun step(label: String, delta: Int) = Button(this).apply {
+            text = label
+            setOnClickListener {
+                zoom.progress = (zoom.progress + delta).coerceIn(0, 100)
+                camera?.cameraControl?.setLinearZoom(zoom.progress / 100f)
+            }
+        }
+        zoomRow.addView(step("−", -10))
+        zoomRow.addView(zoom, LinearLayout.LayoutParams(0, -2, 1f))
+        zoomRow.addView(step("+", 10))
+        panel.addView(zoomRow)
+
+        // Zoom com dois dedos na imagem
+        val pinch = ScaleGestureDetector(this,
+            object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+                override fun onScale(d: ScaleGestureDetector): Boolean {
+                    val cam = camera ?: return true
+                    val z = cam.cameraInfo.zoomState.value ?: return true
+                    cam.cameraControl.setZoomRatio(
+                        (z.zoomRatio * d.scaleFactor).coerceIn(z.minZoomRatio, z.maxZoomRatio)
+                    )
+                    return true
+                }
+            })
+        previewView.setOnTouchListener { _, e -> pinch.onTouchEvent(e); true }
 
         val row1 = LinearLayout(this)
         pauseBtn = button("Pausar", row1) { togglePause() }
@@ -125,16 +159,19 @@ class MainActivity : ComponentActivity() {
         val p = provider ?: return
         val selector = CameraSelector.Builder().requireLensFacing(lens).build()
         try {
+            camera?.cameraInfo?.zoomState?.removeObservers(this)
             p.unbindAll()
             preview.setSurfaceProvider(previewView.surfaceProvider)
             val cam = p.bindToLifecycle(this, selector, preview, videoCapture)
             camera = cam
             zoom.progress = 0
             cam.cameraControl.setLinearZoom(0f)
-            val uhd = Quality.UHD in Recorder.getVideoCapabilities(cam.cameraInfo)
-                .getSupportedQualities(DynamicRange.SDR)
+            cam.cameraInfo.zoomState.observe(this) {
+                zoomText.text = "Zoom %.1fx".format(it.zoomRatio)
+                zoom.progress = (it.linearZoom * 100).toInt()
+            }
             val name = if (lens == CameraSelector.LENS_FACING_BACK) "Traseira" else "Frontal"
-            status.text = "$name • " + if (uhd) "4K disponível" else "sem 4K (usa o mais próximo)"
+            status.text = "$name • Full HD 30 fps"
         } catch (e: Exception) {
             status.text = "Erro na câmera: ${e.message}"
         }
